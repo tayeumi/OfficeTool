@@ -14,6 +14,7 @@ import {
 import { readFile, writeFile } from 'fs/promises';
 import { ZipArchive } from 'archiver';
 import { createWriteStream } from 'fs';
+import sharp from 'sharp';
 import { StorageService } from '../storage/storage.service';
 import {
   PDF_QUEUE,
@@ -36,6 +37,21 @@ import {
 import { parsePageRanges } from './page-range.util';
 import { protectPdf, unlockPdf } from './qpdf.util';
 import { compressPdfWithGhostscript } from './ghostscript.util';
+
+/**
+ * pdf-lib nhung nguyen pixel cua anh, bo qua co EXIF Orientation - anh chup
+ * dien thoai (pixel luu nam ngang + co "xoay khi hien thi") se thanh trang PDF
+ * nam ngang. Neu anh co co xoay thi xoay that pixel bang sharp truoc khi nhung,
+ * giu nguyen dinh dang (PNG van la PNG, JPG van la JPG).
+ */
+async function normalizeImageOrientation(bytes: Buffer): Promise<Buffer> {
+  const metadata = await sharp(bytes).metadata();
+  if (!metadata.orientation || metadata.orientation === 1) return bytes;
+  const oriented = sharp(bytes, { autoOrient: true });
+  return metadata.format === 'png'
+    ? oriented.png().toBuffer()
+    : oriented.jpeg({ quality: 95 }).toBuffer();
+}
 
 @Processor(PDF_QUEUE)
 export class PdfProcessor extends WorkerHost {
@@ -395,7 +411,7 @@ export class PdfProcessor extends WorkerHost {
     const doc = await PDFDocument.create();
 
     for (const inputPath of data.inputPaths) {
-      const bytes = await readFile(inputPath);
+      const bytes = await normalizeImageOrientation(await readFile(inputPath));
       const isPng = inputPath.toLowerCase().endsWith('.png');
       const image = isPng
         ? await doc.embedPng(bytes)

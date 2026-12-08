@@ -30,6 +30,10 @@ export async function compressPdfWithGhostscript(
     '-sDEVICE=pdfwrite',
     '-dCompatibilityLevel=1.4',
     `-dPDFSETTINGS=${GS_PRESET[level]}`,
+    // Mac dinh pdfwrite tu xoay tung trang theo huong chu no "doan" duoc
+    // (/PageByPage) - voi file scan/anh hay doan sai, bien trang doc thanh
+    // ngang. Tat di de giu nguyen huong trang goc.
+    '-dAutoRotatePages=/None',
     '-dNOPAUSE',
     '-dBATCH',
     '-dQUIET',
