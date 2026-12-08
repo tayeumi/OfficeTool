@@ -39,13 +39,10 @@ export interface SplitJobData {
 
 export interface CompressJobData {
   inputPath: string;
-  // "light" (~300 DPI, giu chat luong in) | "medium" (~150 DPI, can bang) |
-  // "strong" (~72 DPI, nen manh nhat cho xem man hinh) - xem
-  // pdf/ghostscript.util.ts. Doi tu cach nen cu (chi xoa metadata, khong that
-  // su giam dung luong voi PDF nhieu anh/scan) sang Ghostscript
-  // -dPDFSETTINGS, giam DPI anh nhung ben trong (2026-09-12, theo yeu cau
-  // "công cụ cho dân văn phòng thường sử dụng còn gì nữa không" - PDF24 cho
-  // chon muc nen ro rang thay vi 1 nut nen chung chung).
+  // "light" (200 DPI, JPEG net) | "medium" (150 DPI, can bang) | "strong"
+  // (110 DPI, nen manh nhung chu van doc duoc) - xem pdf/ghostscript.util.ts.
+  // Tu dat DPI + QFactor rieng thay vi preset -dPDFSETTINGS (2026-12-08:
+  // preset /screen ha anh chup giay to xuong 72 DPI, chu nhoe khong doc duoc).
   level: 'light' | 'medium' | 'strong';
   outputFileName: string;
 }
@@ -279,4 +276,12 @@ export type OcrJobData = OcrPdfToWordAiJobData;
 
 export interface JobResult {
   outputFileName: string;
+  // Chi co o cong cu nen (hien la pdf/compress) - dung luong truoc/sau (byte)
+  // de frontend hien "giam bao nhieu %". keptOriginal = ban nen khong nho hon
+  // ban goc nen tra lai nguyen ban goc.
+  sizeStats?: {
+    inputBytes: number;
+    outputBytes: number;
+    keptOriginal: boolean;
+  };
 }

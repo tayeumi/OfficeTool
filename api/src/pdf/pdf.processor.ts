@@ -11,7 +11,7 @@ import {
   PDFDict,
   PDFRef,
 } from 'pdf-lib';
-import { readFile, writeFile } from 'fs/promises';
+import { copyFile, readFile, stat, writeFile } from 'fs/promises';
 import { ZipArchive } from 'archiver';
 import { createWriteStream } from 'fs';
 import sharp from 'sharp';
@@ -146,7 +146,22 @@ export class PdfProcessor extends WorkerHost {
   private async compress(data: CompressJobData): Promise<JobResult> {
     const outputPath = this.storage.outputPath(data.outputFileName);
     await compressPdfWithGhostscript(data.inputPath, outputPath, data.level);
-    return { outputFileName: data.outputFileName };
+
+    // Ghostscript nen lai ca anh JPEG da nen san -> co khi file ra con TO hon
+    // file goc (nhat la file da toi uu roi, hoac muc "light" voi file nhe).
+    // Khi do tra lai nguyen ban goc thay vi 1 file "nen" ma nang hon.
+    const inputBytes = (await stat(data.inputPath)).size;
+    let outputBytes = (await stat(outputPath)).size;
+    const keptOriginal = outputBytes >= inputBytes;
+    if (keptOriginal) {
+      await copyFile(data.inputPath, outputPath);
+      outputBytes = inputBytes;
+    }
+
+    return {
+      outputFileName: data.outputFileName,
+      sizeStats: { inputBytes, outputBytes, keptOriginal },
+    };
   }
 
   private async toImage(data: ToImageJobData): Promise<JobResult> {

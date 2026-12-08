@@ -6,6 +6,7 @@ import {
   OFFICE_QUEUE,
   IMAGE_QUEUE,
   OCR_QUEUE,
+  JobResult,
 } from './jobs.constants';
 
 @Injectable()
@@ -43,12 +44,13 @@ export class JobsService {
     if (!job) return null;
 
     const state = await job.getState();
-    const result = job.returnvalue as { outputFileName: string } | undefined;
+    const result = job.returnvalue as JobResult | undefined;
     return {
       jobId: prefixedJobId,
       state,
       outputFileName:
         state === 'completed' ? result?.outputFileName : undefined,
+      sizeStats: state === 'completed' ? result?.sizeStats : undefined,
       failedReason: state === 'failed' ? job.failedReason : undefined,
     };
   }
