@@ -13,6 +13,7 @@ import {
   AlignmentType,
   BorderStyle,
   TableLayoutType,
+  PageBreak,
 } from 'docx';
 
 // Doc thuoc tinh align="center|right|left" (Gemini duoc yeu cau ghi truc
@@ -50,6 +51,8 @@ function readAlignment(
 const FONT_SIZE_HALF_POINTS: Record<string, number> = {
   xl: 32, // ~16pt - tieu de lon (vd "THÔNG TƯ", "QUYẾT ĐỊNH")
   lg: 28, // ~14pt - tieu de phu/de muc
+  '12': 24, // Quoc hieu, V/v, "Noi nhan"
+  '11': 22, // danh sach noi nhan
   sm: 20, // ~10pt - chu thich/ghi chu nho
 };
 
@@ -69,6 +72,23 @@ function readIndent(
   return $(el).attr('data-indent') === 'true'
     ? { firstLine: FIRST_LINE_INDENT_TWIPS }
     : undefined;
+}
+
+// Cach doan / gian dong (twip) - ghi TRUC TIEP len tung doan vi kieu "Normal"
+// cua phan scan bi thay khi ghep voi file pdf2docx. Mac dinh: dong don, khong cach.
+function readSpacing(
+  $: CheerioAny,
+  el: Element,
+): { before: number; after: number; line: number } {
+  const num = (name: string, fallback: number) => {
+    const v = Number($(el).attr(name));
+    return Number.isFinite(v) && v >= 0 ? v : fallback;
+  };
+  return {
+    before: num('data-before', 0),
+    after: num('data-after', 0),
+    line: num('data-line', 240),
+  };
 }
 
 type DocxBlock = Paragraph | Table;
@@ -250,6 +270,7 @@ function buildCellChildren($: CheerioAny, td: Element): DocxBlock[] {
   return [
     new Paragraph({
       alignment: readAlignment($, td),
+      spacing: { before: 40, after: 40, line: 240 },
       children: extractRuns(
         $,
         td,
@@ -367,6 +388,19 @@ function convertChildren(
       );
       continue;
     }
+    if (tag === 'p' && $(el).attr('data-page-break') === 'true') {
+      blocks.push(new Paragraph({ children: [new PageBreak()] }));
+      continue;
+    }
+    if (tag === 'p' && $(el).attr('data-blank') === 'true') {
+      blocks.push(
+        new Paragraph({
+          spacing: readSpacing($, el),
+          children: [new TextRun({ text: '', ...BASE_RUN })],
+        }),
+      );
+      continue;
+    }
     if (tag === 'p' || tag === 'div') {
       // <p>/<div> boc bang ben trong -> tach bang ra thanh khoi rieng.
       if ($(el).children('table').length > 0) {
@@ -395,6 +429,7 @@ function convertChildren(
           new Paragraph({
             alignment,
             indent: readIndent($, el),
+            spacing: readSpacing($, el),
             children: runs,
           }),
         );
