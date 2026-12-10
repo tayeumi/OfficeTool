@@ -6,17 +6,40 @@
 //   chen vao anh scan, chat luong tieng Viet thuong kem -> coi nhu trang scan.
 // - Chu dung font TCVN3/VNI cu - trich ra thanh ky tu rac ("§iÒu", "Ñieàu").
 // - Qua it chu (trang chu yeu la hinh).
+// - Anh phu gan kin trang ma chu it (2026-12-10): ban scan co chen them chu
+//   that (o "So / Ngay ban hanh", dau van thu, thong tin chu ky so...) du 40
+//   chu nen truoc day bi coi la PDF so -> pdf2docx giu nguyen anh scan.
 
 const MIN_LETTERS = 40;
 // Ky tu Latin-1 hop le trong tieng Viet Unicode; ky tu Latin-1 KHAC xuat hien
 // day dac = dau hieu font TCVN3/VNI (vd "§", "µ", "¸", "Ñ", "ø").
 const VIET_LATIN1 = new Set('àáâãèéêìíòóôõùúýÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝ'.split(''));
 const INVISIBLE_TEXT_MODE = 3;
+// Anh phu >= 60% trang + it hon 1500 chu cai = trang scan. Trang PDF so co
+// nen anh (giay tieu de) thuong day chu; neu ngan thi AI van doc dung.
+const SCAN_IMAGE_COVERAGE = 0.6;
+const SCAN_MAX_LETTERS = 1500;
+
+type Matrix = [number, number, number, number, number, number];
+const multiply = (m: Matrix, n: Matrix): Matrix => [
+  n[0] * m[0] + n[1] * m[2],
+  n[0] * m[1] + n[1] * m[3],
+  n[2] * m[0] + n[3] * m[2],
+  n[2] * m[1] + n[3] * m[3],
+  n[4] * m[0] + n[5] * m[2] + m[4],
+  n[4] * m[1] + n[5] * m[3] + m[5],
+];
 
 export interface PageTextLayer {
   /** Chu dung duoc, hoac undefined neu trang phai OCR tu anh. */
   text?: string;
-  reason: 'ok' | 'too-little' | 'invisible-ocr-layer' | 'legacy-font' | 'error';
+  reason:
+    | 'ok'
+    | 'too-little'
+    | 'invisible-ocr-layer'
+    | 'legacy-font'
+    | 'scanned-image'
+    | 'error';
 }
 
 function isTextTrustworthy(text: string): PageTextLayer['reason'] {
@@ -94,13 +117,52 @@ async function extractPage(
 
     // Chu an (render mode 3) = lop OCR cua may scan -> khong tin.
     const ops = await page.getOperatorList();
+    const OPS = pdfjs.OPS;
+    const imageOps = new Set<number>([
+      OPS.paintImageXObject,
+      OPS.paintInlineImageXObject,
+      OPS.paintImageMaskXObject,
+      OPS.paintImageXObjectRepeat,
+    ]);
+    // Dien tich lon nhat 1 anh chiem (anh la hinh vuong don vi bien doi theo CTM).
+    let ctm: Matrix = [1, 0, 0, 1, 0, 0];
+    const stack: Matrix[] = [];
+    let maxImageArea = 0;
     for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i];
+      const args = ops.argsArray[i] as unknown[] | undefined;
       if (
-        ops.fnArray[i] === pdfjs.OPS.setTextRenderingMode &&
-        (ops.argsArray[i] as unknown[] | undefined)?.[0] === INVISIBLE_TEXT_MODE
+        fn === OPS.setTextRenderingMode &&
+        args?.[0] === INVISIBLE_TEXT_MODE
       ) {
         return { reason: 'invisible-ocr-layer' };
       }
+      if (fn === OPS.save) stack.push(ctm);
+      else if (fn === OPS.restore) ctm = stack.pop() ?? ctm;
+      else if (fn === OPS.transform && args?.length === 6) {
+        ctm = multiply(ctm, args as Matrix);
+      } else if (fn === OPS.paintFormXObjectBegin) {
+        stack.push(ctm);
+        const m = args?.[0];
+        if (Array.isArray(m) && m.length === 6)
+          ctm = multiply(ctm, m as Matrix);
+      } else if (fn === OPS.paintFormXObjectEnd) {
+        ctm = stack.pop() ?? ctm;
+      } else if (imageOps.has(fn)) {
+        maxImageArea = Math.max(
+          maxImageArea,
+          Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]),
+        );
+      }
+    }
+    const [x0, y0, x1, y1] = page.view;
+    const pageArea = Math.abs((x1 - x0) * (y1 - y0)) || 1;
+    const letters = [...text].filter((c) => /\p{L}/u.test(c)).length;
+    if (
+      maxImageArea / pageArea >= SCAN_IMAGE_COVERAGE &&
+      letters < SCAN_MAX_LETTERS
+    ) {
+      return { reason: 'scanned-image' };
     }
     return { text, reason: 'ok' };
   } catch {
