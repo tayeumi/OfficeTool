@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { readFile } from 'fs/promises';
+import { PDFDocument } from 'pdf-lib';
 import { AiModelConfig } from '../ai-models/ai-model.types';
 
 // Goi may chu AI noi bo ACT doc trang scan (2026-12-10) - cung giao thuc AMS
@@ -199,21 +200,48 @@ export async function convertPdfToMarkdown(
   }
 }
 
-/** Nut "Thu" o trang cau hinh: dia chi + key dung khong, model co ton tai khong. */
+/**
+ * Nut "Thu ket noi" o trang cau hinh. Thu bang DUNG duong dung that: tai len
+ * 1 file PDF trang 1 trang roi xoa ngay (khong ton luot chuyen doi). Truoc day
+ * goi GET /models - key rieng cua mo hinh chuyen doi tai lieu khong duoc goi
+ * /models (hoac /models khong liet ke mo hinh nay) nen bao loi du key dung.
+ * /models chi con dung de xac nhan them ten mo hinh neu may chu co liet ke.
+ */
 export async function testConverterConnection(
   model: AiModelConfig,
 ): Promise<{ ok: boolean; message: string }> {
   try {
-    const res = await call(model, 'GET', '/models');
-    const ids = (res.data ?? []).map((m) => m.id);
-    if (ids.length > 0 && !ids.includes(model.modelId)) {
-      return {
-        ok: false,
-        message: `Kết nối được nhưng không có model "${model.modelId}". Có: ${ids.join(', ')}`,
-      };
+    const pdf = await PDFDocument.create();
+    pdf.addPage([200, 200]);
+    const form = new FormData();
+    form.append(
+      'file',
+      new Blob([Buffer.from(await pdf.save())], { type: 'application/pdf' }),
+      'officetool-test.pdf',
+    );
+    form.append('purpose', 'user_data');
+    const file = await call(model, 'POST', '/files', {
+      body: form,
+      headers: { 'Idempotency-Key': `officetool-test-${randomUUID()}` },
+    });
+    if (file.id) {
+      await call(
+        model,
+        'DELETE',
+        `/files/${encodeURIComponent(file.id)}`,
+      ).catch(() => undefined);
     }
-    return { ok: true, message: 'Kết nối AI nội bộ thành công' };
   } catch (err) {
     return { ok: false, message: (err as Error).message };
   }
+
+  const ids = await call(model, 'GET', '/models')
+    .then((res) => (res.data ?? []).map((m) => m.id))
+    .catch(() => [] as (string | undefined)[]);
+  return {
+    ok: true,
+    message: ids.includes(model.modelId)
+      ? `Kết nối AI nội bộ thành công (mô hình ${model.modelId})`
+      : 'Kết nối AI nội bộ thành công. Tên mô hình được kiểm tra khi chuyển file đầu tiên.',
+  };
 }
