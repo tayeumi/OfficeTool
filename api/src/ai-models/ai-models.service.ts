@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 import { readFile, writeFile, mkdir } from 'fs/promises';
@@ -6,7 +11,7 @@ import { join, resolve } from 'path';
 import { AiModelConfig } from './ai-model.types';
 
 /**
- * Danh sach cau hinh model AI (Gemini/Claude/GPT + API key rieng) do ADMIN
+ * Danh sach cau hinh AI noi bo (Base URL + model + API key) do ADMIN
  * chu dong khai bao qua trang UI, nguoi dung thuong chi CHON 1 trong cac
  * cau hinh da co san khi dung tool OCR AI (2026-09-24, theo yeu cau "backend
  * có thể khai báo sử dụng nhiều mô hình AI... người dùng vào chủ động khai
@@ -18,6 +23,7 @@ import { AiModelConfig } from './ai-model.types';
  */
 @Injectable()
 export class AiModelsService implements OnModuleInit {
+  private readonly logger = new Logger(AiModelsService.name);
   private readonly filePath: string;
 
   constructor(private readonly config: ConfigService) {
@@ -27,18 +33,46 @@ export class AiModelsService implements OnModuleInit {
 
   async onModuleInit() {
     await mkdir(resolve(this.filePath, '..'), { recursive: true });
+    await this.purgeExternalProviders();
+  }
+
+  // 2026-12-10: xoa han cac cau hinh AI ben ngoai cu (gemini/anthropic/
+  // openai/openrouter) CUNG API key cua chung khoi file - chi con AI noi bo.
+  private async purgeExternalProviders(): Promise<void> {
+    const raw = await this.readRaw();
+    const kept = raw.filter(
+      (m) => (m as { provider?: string }).provider === 'local',
+    );
+    if (kept.length !== raw.length) {
+      await this.save(kept as AiModelConfig[]);
+      this.logger.warn(
+        `Da xoa ${raw.length - kept.length} cau hinh AI ben ngoai (chi dung AI noi bo)`,
+      );
+    }
+  }
+
+  private async readRaw(): Promise<unknown[]> {
+    try {
+      const parsed = JSON.parse(
+        await readFile(this.filePath, 'utf-8'),
+      ) as unknown;
+      return Array.isArray(parsed) ? (parsed as unknown[]) : [];
+    } catch {
+      // Chua co file (chua khai bao lan nao) - trang thai binh thuong.
+      return [];
+    }
   }
 
   async list(): Promise<AiModelConfig[]> {
-    try {
-      const raw = await readFile(this.filePath, 'utf-8');
-      const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? (parsed as AiModelConfig[]) : [];
-    } catch {
-      // Chua co file (lan dau chua khai bao model nao) - tra ve rong thay
-      // vi loi, day la trang thai binh thuong.
-      return [];
-    }
+    return (await this.readRaw()).filter(
+      (m): m is AiModelConfig =>
+        (m as { provider?: string }).provider === 'local',
+    );
+  }
+
+  /** Cau hinh dang bat dau tien - dung cho OCR (nguoi dung khong phai chon). */
+  async getActive(): Promise<AiModelConfig | undefined> {
+    return (await this.list()).find((m) => m.enabled);
   }
 
   async getById(id: string): Promise<AiModelConfig> {

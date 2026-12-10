@@ -17,15 +17,11 @@ const JOB_OPTIONS = {
 export class OcrService {
   constructor(@InjectQueue(OCR_QUEUE) private readonly queue: Queue) {}
 
-  async queuePdfToWordAi(inputPath: string, modelConfigId: string) {
+  async queuePdfToWordAi(inputPath: string) {
     const outputFileName = `${randomUUID()}.docx`;
     const job = await this.queue.add(
       OcrJobName.PdfToWordAi,
-      {
-        inputPath,
-        modelConfigId,
-        outputFileName,
-      } satisfies OcrPdfToWordAiJobData,
+      { inputPath, outputFileName } satisfies OcrPdfToWordAiJobData,
       JOB_OPTIONS,
     );
     return { jobId: `ocr:${job.id}` };

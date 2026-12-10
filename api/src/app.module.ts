@@ -15,6 +15,7 @@ import { JobsModule } from './jobs/jobs.module';
 import { LoggingModule } from './logging/logging.module';
 import { UsageLogMiddleware } from './logging/usage-log.middleware';
 import { AiModelsModule } from './ai-models/ai-models.module';
+import { AuthModule } from './auth/auth.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { AiModelsModule } from './ai-models/ai-models.module';
         },
       }),
     }),
+    AuthModule,
     StorageModule,
     PdfModule,
     OfficeModule,

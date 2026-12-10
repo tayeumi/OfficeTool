@@ -18,6 +18,8 @@ services:
       - REDIS_PORT=6379
       - STORAGE_DIR=/data/storage
       - FILE_TTL_MINUTES=60
+      # Xac thuc nguoi goi bang phien dang nhap AMS (Systems/Permissions/Me)
+      - AMS_API_URL=${AMS_API_URL:-https://ams.vienthongact.vn/Api/}
     depends_on:
       - redis
     volumes:

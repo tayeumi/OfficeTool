@@ -1,42 +1,43 @@
-// 4 provider AI ho tro cho tool "OCR PDF sang Word (AI)" va cac tinh nang AI
-// tuong lai - "openrouter" dung CHUNG code voi "openai" (tuong thich hoan
-// toan OpenAI SDK, chi khac baseURL - xem ai-providers/openai.provider.ts)
-// vi la 1 cong gateway gom nhieu model MIEN PHI khac nhau, huu ich khi can
-// phuong an du phong ngoai Gemini (2026-09-24, theo yeu cau "bổ sung thêm
-// danh mục để tôi cấu hình sử dụng khi cần").
-export type AiProvider = 'gemini' | 'anthropic' | 'openai' | 'openrouter';
+// Cau hinh AI cho "OCR PDF sang Word" - CHI dung may chu AI noi bo ACT
+// (2026-12-10, theo yeu cau "chỉ dùng AI nội bộ thôi"). Truoc day ho tro
+// Gemini/Claude/GPT/OpenRouter (gom ca goi MIEN PHI) vi he thong chua co AI
+// rieng - da bo: van ban cong ty khong duoc gui ra dich vu AI ben ngoai.
+//
+// May chu noi bo (vd https://ai.vienthongact.vn/api/v1) theo chuan OpenAI
+// Files + Responses, model chuyen doi tai lieu (vd act-document-converter):
+// nhan nguyen file PDF, tra Markdown. Xem ocr/doc-converter.client.ts.
+export type AiProvider = 'local';
 
 export interface AiModelConfig {
   id: string;
-  // Ten hien thi cho nguoi dung chon (vd "Gemini 2.5 Flash (mac dinh)") -
-  // KHAC voi modelId (ten model that su goi API, vd "gemini-2.5-flash").
   label: string;
   provider: AiProvider;
+  baseUrl: string;
   modelId: string;
   apiKey: string;
-  // Cau hinh duoc BAT/TAT rieng - tat thi khong hien trong dropdown chon
-  // model cua nguoi dung nhung KHONG xoa (giu lai de admin bat lai sau).
   enabled: boolean;
   createdAt: string;
 }
 
-// Phien ban an toan gui ve FRONTEND - KHONG BAO GIO tra nguyen ven apiKey
-// (chi 4 ky tu cuoi de admin nhan dien dung key nao, tranh lo toan bo key
-// qua Network tab/DevTools cua trinh duyet).
-export interface AiModelConfigPublic {
-  id: string;
-  label: string;
-  provider: AiProvider;
-  modelId: string;
+// Gui ve FRONTEND - KHONG BAO GIO tra nguyen ven apiKey (chi 4 ky tu cuoi).
+export type AiModelConfigPublic = Omit<AiModelConfig, 'apiKey'> & {
   apiKeyMasked: string;
-  enabled: boolean;
-  createdAt: string;
-}
+};
 
 export function toPublicAiModelConfig(
   config: AiModelConfig,
 ): AiModelConfigPublic {
   const { apiKey, ...rest } = config;
-  const last4 = apiKey.slice(-4);
-  return { ...rest, apiKeyMasked: `${'*'.repeat(8)}${last4}` };
+  return { ...rest, apiKeyMasked: `${'*'.repeat(8)}${apiKey.slice(-4)}` };
+}
+
+/** Chuan hoa + kiem tra Base URL (http/https, bo "/" cuoi). Tra null neu sai. */
+export function normalizeBaseUrl(value: string): string | null {
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return url.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
 }

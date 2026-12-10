@@ -1,5 +1,4 @@
 import * as cheerio from 'cheerio';
-import sharp from 'sharp';
 import { isTag, isText, type Element } from 'domhandler';
 import {
   Paragraph,
@@ -12,7 +11,8 @@ import {
   VerticalMergeType,
   UnderlineType,
   AlignmentType,
-  ImageRun,
+  BorderStyle,
+  TableLayoutType,
 } from 'docx';
 
 // Doc thuoc tinh align="center|right|left" (Gemini duoc yeu cau ghi truc
@@ -89,7 +89,20 @@ interface RunStyle {
   italics?: boolean;
   underline?: { type: (typeof UnderlineType)[keyof typeof UnderlineType] };
   size?: number;
+  font?: string;
+  color?: string;
 }
+
+// Gan font/co chu TRUC TIEP len tung run (2026-12-10): phan trang scan duoc
+// ghep vao file Word cua pdf2docx (docxcompose) - kieu chu "Normal"/"Heading"
+// cua file ghep bi thay bang kieu cua file dau (Calibri, tieu de mau xanh),
+// chi dinh dang truc tiep tren run moi giu nguyen.
+const BASE_RUN: RunStyle = {
+  font: 'Times New Roman',
+  size: 26,
+  color: '000000',
+};
+const HEADING_SIZE: Record<string, number> = { h1: 28, h2: 26, h3: 26 };
 
 // Doc de quy 1 the (vd <p>, <td>) thanh cac TextRun, giu dinh dang
 // b/i/u/br - cheerio cho phep duyet cay DOM lồng nhau (vd "<b>vua <i>dam
@@ -98,7 +111,7 @@ interface RunStyle {
 function extractRuns(
   $: CheerioAny,
   el: Element,
-  style: RunStyle = {},
+  style: RunStyle = BASE_RUN,
 ): TextRun[] {
   const runs: TextRun[] = [];
   $(el)
@@ -129,8 +142,7 @@ interface RealCellSlot {
   kind: 'real';
   colSpan: number;
   rowSpan: number;
-  runs: TextRun[];
-  alignment?: (typeof AlignmentType)[keyof typeof AlignmentType];
+  el: Element;
 }
 // 1 o "bi gop theo chieu doc" - phai la 1 <w:tc> RIENG voi vMerge="continue"
 // trong OOXML (docx KHONG tu sinh cai nay khi chi set rowSpan tren o goc -
@@ -138,41 +150,51 @@ interface RealCellSlot {
 // chi ghi so vao o goc, cac hang duoi van can co the <w:tc> rieng).
 interface ContinueCellSlot {
   kind: 'continue';
+  colSpan: number;
 }
-type CellSlot = RealCellSlot | ContinueCellSlot;
+// Vi tri bi 1 o gop NGANG che (khong sinh <w:tc> nao - o goc/o continue da
+// mang columnSpan). Truoc 2026-12-10 vi tri nay bi danh dau 'continue' ->
+// moi o colspan sinh them 1 o thua cuoi hang.
+interface CoveredCellSlot {
+  kind: 'covered';
+}
+type CellSlot = RealCellSlot | ContinueCellSlot | CoveredCellSlot;
 
 // Dung ma tran [row][col] -> CellSlot de xac dinh CHINH XAC moi <tr> HTML
 // (co the co it <td> hon so cot thuc te neu hang tren co o rowspan de
 // xuong) tuong ung voi bao nhieu TableCell docx that su can render, va o
 // nao la "continue" cua 1 rowspan tu hang tren.
 function buildCellGrid($: CheerioAny, tableEl: Element): CellSlot[][] {
-  const trEls = $(tableEl).find('tr').toArray();
+  // Chi lay hang/o cua CHINH bang nay (khong lan sang bang long ben trong o).
+  const trEls = $(tableEl)
+    .find('tr')
+    .toArray()
+    .filter((tr) => $(tr).closest('table')[0] === tableEl);
   const grid: CellSlot[][] = trEls.map(() => []);
 
   trEls.forEach((tr, rowIndex) => {
     let colCursor = 0;
-    const tdEls = $(tr).find('td, th').toArray();
+    const tdEls = $(tr).children('td, th').toArray();
 
     for (const td of tdEls) {
       while (grid[rowIndex][colCursor]) colCursor++;
 
       const colSpan = Math.max(1, parseInt($(td).attr('colspan') || '1', 10));
-      const rowSpan = Math.max(1, parseInt($(td).attr('rowspan') || '1', 10));
-      const isBold = $(td).is('th');
+      // rowspan vuot qua so hang that cua bang (model dem sai) -> cat bot.
+      const rowSpan = Math.min(
+        trEls.length - rowIndex,
+        Math.max(1, parseInt($(td).attr('rowspan') || '1', 10)),
+      );
 
-      grid[rowIndex][colCursor] = {
-        kind: 'real',
-        colSpan,
-        rowSpan,
-        runs: extractRuns($, td, isBold ? { bold: true } : {}),
-        alignment: readAlignment($, td),
-      };
+      grid[rowIndex][colCursor] = { kind: 'real', colSpan, rowSpan, el: td };
 
       for (let r = rowIndex; r < rowIndex + rowSpan; r++) {
-        if (!grid[r]) grid[r] = [];
         for (let c = colCursor; c < colCursor + colSpan; c++) {
           if (r === rowIndex && c === colCursor) continue; // o goc, da gan o tren
-          grid[r][c] = { kind: 'continue' };
+          grid[r][c] =
+            c === colCursor
+              ? { kind: 'continue', colSpan }
+              : { kind: 'covered' };
         }
       }
       colCursor += colSpan;
@@ -182,191 +204,229 @@ function buildCellGrid($: CheerioAny, tableEl: Element): CellSlot[][] {
   return grid;
 }
 
+// Be rong vung soan thao (twip) - phai khop PAGE_SETUP trong ocr.processor.ts
+// (A4 rong 11906, le trai 30mm = 1701, le phai 15mm = 851).
+export const CONTENT_WIDTH_TWIPS = 11906 - 1701 - 851;
+
+const NO_BORDER = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+const NO_BORDERS = {
+  top: NO_BORDER,
+  bottom: NO_BORDER,
+  left: NO_BORDER,
+  right: NO_BORDER,
+  insideHorizontal: NO_BORDER,
+  insideVertical: NO_BORDER,
+};
+
+// data-widths="40,60" (% cac cot) -> twip; sai/thieu thi chia deu.
+function columnWidths(
+  $: CheerioAny,
+  tableEl: Element,
+  columnCount: number,
+): number[] {
+  const parts = ($(tableEl).attr('data-widths') || '')
+    .split(',')
+    .map((p) => Number(p.trim()));
+  const valid =
+    parts.length === columnCount &&
+    parts.every((n) => Number.isFinite(n) && n > 0);
+  const weights: number[] = valid
+    ? parts
+    : Array.from({ length: columnCount }, () => 1);
+  const total = weights.reduce((a, b) => a + b, 0);
+  return weights.map((w) => Math.round((w / total) * CONTENT_WIDTH_TWIPS));
+}
+
+// Noi dung 1 o: neu co the khoi (p/h/table) thi dung tung khoi rieng,
+// khong thi gop runs 1 doan.
+function buildCellChildren($: CheerioAny, td: Element): DocxBlock[] {
+  const isTh = $(td).is('th');
+  const hasBlocks =
+    $(td).children('p, div, h1, h2, h3, img, table, ul, ol').length > 0;
+  if (hasBlocks) {
+    const blocks = convertChildren($, td, readAlignment($, td));
+    if (blocks.length > 0) return blocks;
+  }
+  return [
+    new Paragraph({
+      alignment: readAlignment($, td),
+      children: extractRuns(
+        $,
+        td,
+        isTh ? { ...BASE_RUN, bold: true } : BASE_RUN,
+      ),
+    }),
+  ];
+}
+
 function buildTableFromHtml($: CheerioAny, tableEl: Element): Table {
   const grid = buildCellGrid($, tableEl);
+  const borderless = $(tableEl).attr('data-layout') === 'borderless';
+  const columnCount = Math.max(1, ...grid.map((r) => r.length));
+  const widths = columnWidths($, tableEl, columnCount);
 
-  const rows = grid.map((rowSlots) => {
+  const rows: TableRow[] = [];
+  for (const rowSlots of grid) {
     const cells: TableCell[] = [];
-    const columnCount = rowSlots.length;
 
-    for (let col = 0; col < columnCount; col++) {
+    for (let col = 0; col < rowSlots.length; col++) {
       const slot = rowSlots[col];
-      if (!slot) continue; // o trong (khong co du lieu, hiem gap) - bo qua
+      if (!slot || slot.kind === 'covered') continue;
 
       if (slot.kind === 'continue') {
-        // O rong danh dau "tiep tuc gop doc" - PHAI la 1 TableCell rieng de
-        // OOXML co dung so <w:tc> khop voi so cot, khong duoc gop chung vao
-        // o goc.
+        // O "tiep tuc gop doc" - PHAI la 1 TableCell rieng de OOXML co dung
+        // so <w:tc> khop voi so cot.
         cells.push(
           new TableCell({
             verticalMerge: VerticalMergeType.CONTINUE,
+            columnSpan: slot.colSpan > 1 ? slot.colSpan : undefined,
+            width: {
+              size: widths
+                .slice(col, col + slot.colSpan)
+                .reduce((a, b) => a + b, 0),
+              type: WidthType.DXA,
+            },
             children: [new Paragraph({ text: '' })],
           }),
         );
         continue;
       }
 
+      const spanWidth = widths
+        .slice(col, col + slot.colSpan)
+        .reduce((a, b) => a + b, 0);
       cells.push(
         new TableCell({
           columnSpan: slot.colSpan > 1 ? slot.colSpan : undefined,
           verticalMerge:
             slot.rowSpan > 1 ? VerticalMergeType.RESTART : undefined,
-          children: [
-            new Paragraph({ alignment: slot.alignment, children: slot.runs }),
-          ],
+          width: { size: spanWidth, type: WidthType.DXA },
+          children: buildCellChildren($, slot.el),
         }),
       );
     }
 
-    return new TableRow({ children: cells });
-  });
-
-  return new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows });
-}
-
-// Doc bbox "x1,y1,x2,y2" (% 0-100, xem OCR_PROMPT) tu <img data-bbox="...">
-// va CAT ĐÚNG vung do ra khoi anh GOC cua trang bang sharp - AI chi bao vi
-// tri, KHONG tu "ve lai" hinh anh (AI Vision khong the tai tao chinh xac
-// pixel cua logo/con dau/chu ky that), nen day la cach DUY NHAT giu duoc
-// hinh anh THAT trong ket qua. Tra ve null neu bbox khong hop le hoac cat
-// that bai (vd toa do AI doan sai lech ra ngoai trang) - khong lam hong ca
-// trang chi vi 1 hinh loi.
-async function cropImageFromBbox(
-  pageImageBytes: Buffer,
-  bboxAttr: string,
-): Promise<Buffer | null> {
-  const parts = bboxAttr.split(',').map((p) => Number(p.trim()));
-  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return null;
-  const [x1Pct, y1Pct, x2Pct, y2Pct] = parts;
-
-  try {
-    const metadata = await sharp(pageImageBytes).metadata();
-    const pageWidth = metadata.width ?? 0;
-    const pageHeight = metadata.height ?? 0;
-    if (!pageWidth || !pageHeight) return null;
-
-    const left = Math.max(0, Math.round((x1Pct / 100) * pageWidth));
-    const top = Math.max(0, Math.round((y1Pct / 100) * pageHeight));
-    const width = Math.min(
-      pageWidth - left,
-      Math.round(((x2Pct - x1Pct) / 100) * pageWidth),
-    );
-    const height = Math.min(
-      pageHeight - top,
-      Math.round(((y2Pct - y1Pct) / 100) * pageHeight),
-    );
-    if (width <= 0 || height <= 0) return null;
-
-    return await sharp(pageImageBytes)
-      .extract({ left, top, width, height })
-      .png()
-      .toBuffer();
-  } catch {
-    return null;
+    rows.push(new TableRow({ children: cells }));
   }
-}
 
-// Kich thuoc hien thi TOI DA cua anh chen vao .docx (EMU-independent, docx
-// nhan truc tiep px) - gioi han de logo/con dau khong bi phong to qua kho
-// (bbox AI doan co the rong hon thuc te), giu ty le goc qua "transformation".
-const MAX_INLINE_IMAGE_WIDTH_PX = 300;
-
-async function buildImageParagraph(
-  pageImageBytes: Buffer,
-  bboxAttr: string,
-): Promise<Paragraph | null> {
-  const cropped = await cropImageFromBbox(pageImageBytes, bboxAttr);
-  if (!cropped) return null;
-
-  const metadata = await sharp(cropped).metadata();
-  const naturalWidth = metadata.width ?? MAX_INLINE_IMAGE_WIDTH_PX;
-  const naturalHeight = metadata.height ?? MAX_INLINE_IMAGE_WIDTH_PX;
-  const scale = Math.min(1, MAX_INLINE_IMAGE_WIDTH_PX / naturalWidth);
-
-  return new Paragraph({
-    alignment: AlignmentType.CENTER,
-    children: [
-      new ImageRun({
-        type: 'png',
-        data: cropped,
-        transformation: {
-          width: Math.round(naturalWidth * scale),
-          height: Math.round(naturalHeight * scale),
-        },
-      }),
-    ],
+  return new Table({
+    width: { size: CONTENT_WIDTH_TWIPS, type: WidthType.DXA },
+    columnWidths: widths,
+    layout: TableLayoutType.FIXED,
+    borders: borderless ? NO_BORDERS : undefined,
+    rows,
   });
 }
 
 /**
- * Parser HTML sang cac khoi docx (Paragraph/Table) - chi ho tro dung tap
- * the ma OCR_PROMPT yeu cau Gemini sinh ra (h1-h3, p, table/tr/td voi
- * colspan/rowspan, b/i/u/br, img[data-bbox]) - KHONG phai parser HTML day
+ * Parser HTML sang cac khoi docx (Paragraph/Table) - chi ho tro tap the
+ * h1-h3, p, table/tr/td (colspan/rowspan), b/i/u/br, ul/ol - KHONG phai parser HTML day
  * du, nhung dung cheerio (thay vi regex tu viet) de duyet cay DOM dung dan
  * voi cau truc long nhau/khong deu (2026-09-23, theo phan hoi "OCR PDF
  * sang Word (AI)... vẫn chưa giống hoàn toàn bản gốc" - thay
  * markdown-to-docx.util.ts cu vi Markdown table khong bieu dien duoc merge
  * cell; sau do bo sung co chu/thut le/hinh anh that theo cung phan hoi).
- * ASYNC vi buildImageParagraph() can goi sharp (bat dong bo) de cat anh -
- * pageImageBytes la anh GOC cua CHINH trang nay (chua qua OCR), dung de
- * cat vung hinh ra, KHONG dung khi khong co the <img> nao trong html.
+ * 2026-12-10: nguon HTML gio la Markdown cua AI noi bo (markdown-to-html.util.ts);
+ * bo phan cat anh theo toa do AI doan (data-bbox) - the <img> bi bo qua.
  */
-export async function htmlToDocxBlocks(
-  html: string,
-  pageImageBytes: Buffer,
-): Promise<DocxBlock[]> {
+export function htmlToDocxBlocks(html: string): DocxBlock[] {
   const $ = cheerio.load(`<div id="root">${html}</div>`);
-  const root = $('#root')[0];
+  return convertChildren($, $('#root')[0]);
+}
+
+// Chuyen cac the con TRUC TIEP cua 1 the (goc trang, hoac 1 o bang) thanh
+// khoi docx. inheritedAlign: can le cua o chua (the con khong ghi align thi theo o).
+function convertChildren(
+  $: CheerioAny,
+  parent: Element,
+  inheritedAlign?: (typeof AlignmentType)[keyof typeof AlignmentType],
+): DocxBlock[] {
   const blocks: DocxBlock[] = [];
 
-  const children = $(root).children().toArray();
-  for (const el of children) {
-    {
-      const tag = el.tagName?.toLowerCase();
-      if (tag === 'img') {
-        const bboxAttr = $(el).attr('data-bbox');
-        if (bboxAttr) {
-          const imgParagraph = await buildImageParagraph(
-            pageImageBytes,
-            bboxAttr,
+  for (const el of $(parent).children().toArray()) {
+    const tag = el.tagName?.toLowerCase();
+    const alignment = readAlignment($, el) ?? inheritedAlign;
+
+    if (tag === 'img') continue;
+    if (tag === 'table') {
+      blocks.push(buildTableFromHtml($, el));
+      continue;
+    }
+    if (tag in HEADING_TAG_TO_LEVEL) {
+      const fontSize = readFontSize($, el);
+      blocks.push(
+        new Paragraph({
+          heading: HEADING_TAG_TO_LEVEL[tag],
+          alignment,
+          children: extractRuns($, el, {
+            ...BASE_RUN,
+            bold: true,
+            size: fontSize ?? HEADING_SIZE[tag],
+          }),
+        }),
+      );
+      continue;
+    }
+    if (tag === 'p' || tag === 'div') {
+      // <p>/<div> boc bang ben trong -> tach bang ra thanh khoi rieng.
+      if ($(el).children('table').length > 0) {
+        const rest = $(el).clone();
+        rest.children('table, img').remove();
+        if (rest.text().trim()) {
+          blocks.push(
+            new Paragraph({ alignment, children: extractRuns($, rest[0]) }),
           );
-          if (imgParagraph) blocks.push(imgParagraph);
         }
+        $(el)
+          .children('table')
+          .each((_, t) => {
+            blocks.push(buildTableFromHtml($, t));
+          });
         continue;
       }
-      if (tag === 'table') {
-        blocks.push(buildTableFromHtml($, el));
-        continue;
-      }
-      if (tag in HEADING_TAG_TO_LEVEL) {
-        const fontSize = readFontSize($, el);
+      const fontSize = readFontSize($, el);
+      const runs = extractRuns(
+        $,
+        el,
+        fontSize ? { ...BASE_RUN, size: fontSize } : BASE_RUN,
+      );
+      if (runs.length > 0) {
         blocks.push(
           new Paragraph({
-            heading: HEADING_TAG_TO_LEVEL[tag],
-            alignment: readAlignment($, el),
-            children: extractRuns($, el, fontSize ? { size: fontSize } : {}),
+            alignment,
+            indent: readIndent($, el),
+            children: runs,
           }),
         );
-        continue;
       }
-      if (tag === 'p' || tag === 'div') {
-        const fontSize = readFontSize($, el);
-        const runs = extractRuns($, el, fontSize ? { size: fontSize } : {});
-        if (runs.length > 0) {
+      continue;
+    }
+    if (tag === 'ul' || tag === 'ol') {
+      $(el)
+        .children('li')
+        .each((i, li) => {
+          const prefix = tag === 'ol' ? `${i + 1}. ` : '- ';
           blocks.push(
             new Paragraph({
-              alignment: readAlignment($, el),
-              indent: readIndent($, el),
-              children: runs,
+              alignment,
+              children: [
+                new TextRun({ text: prefix, ...BASE_RUN }),
+                ...extractRuns($, li),
+              ],
             }),
           );
-        }
-        continue;
-      }
-      // The la khac (vd Gemini lo sinh <ul>/<li>) - fallback lay text thuan
-      // thay vi bo qua hoan toan noi dung.
-      const text = $(el).text().trim();
-      if (text) blocks.push(new Paragraph({ text }));
+        });
+      continue;
+    }
+    // The la khac - fallback lay text thuan thay vi bo qua noi dung.
+    const text = $(el).text().trim();
+    if (text) {
+      blocks.push(
+        new Paragraph({
+          alignment,
+          children: [new TextRun({ text, ...BASE_RUN })],
+        }),
+      );
     }
   }
 

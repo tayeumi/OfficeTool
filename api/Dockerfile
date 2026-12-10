@@ -30,12 +30,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-crosextra-carlito \
     fonts-crosextra-caladea \
     fonts-dejavu \
+    python3 \
+    python3-venv \
     && rm -rf /var/lib/apt/lists/*
+
+# "OCR PDF sang Word" (2026-12-10): trang PDF so dung Word bang pdf2docx
+# (scripts/pdf2docx_tool.py) - venv rieng, khong dung chung python he thong.
+COPY scripts/requirements.txt /tmp/pdf2docx-requirements.txt
+RUN python3 -m venv /opt/pdf2docx \
+    && /opt/pdf2docx/bin/pip install --no-cache-dir -r /tmp/pdf2docx-requirements.txt \
+    && rm /tmp/pdf2docx-requirements.txt
+ENV PDF2DOCX_PYTHON=/opt/pdf2docx/bin/python
 
 COPY package*.json ./
 RUN npm ci --omit=dev
 
 COPY --from=build /app/dist ./dist
+COPY scripts ./scripts
 
 ENV NODE_ENV=production
 ENV STORAGE_DIR=/data/storage

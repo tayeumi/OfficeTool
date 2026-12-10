@@ -259,16 +259,11 @@ export enum OcrJobName {
   PdfToWordAi = 'pdf-to-word-ai',
 }
 
-// Dung Vision LLM (Gemini/Claude/GPT, xem ai-providers/) doc TUNG TRANG anh,
-// tra ve HTML giu dung bang bieu/cau truc roi moi dung thanh .docx
-// (2026-09-23, theo yeu cau "hiện tại OCR PDF sang Word thực sự không hiệu
-// quả... kết quả convert trả về phải tương tự về cả format"). modelConfigId
-// tro toi 1 cau hinh model AI da duoc admin khai bao san (2026-09-24, theo
-// yeu cau "backend có thể khai báo sử dụng nhiều mô hình AI... người dùng
-// vào chủ động khai báo") - xem AiModelsService.
+// "OCR PDF sang Word": trang PDF so -> pdf2docx, trang scan -> AI noi bo ACT
+// (2026-12-10, xem ocr.processor.ts). Khong con chon model: dung cau hinh AI
+// noi bo dang bat (AiModelsService.getActive).
 export interface OcrPdfToWordAiJobData {
   inputPath: string;
-  modelConfigId: string;
   outputFileName: string;
 }
 

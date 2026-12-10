@@ -8,68 +8,73 @@ import {
   Post,
   Put,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AiModelsService } from './ai-models.service';
-import { AiProvider, toPublicAiModelConfig } from './ai-model.types';
+import { normalizeBaseUrl, toPublicAiModelConfig } from './ai-model.types';
+import { RequireAms } from '../auth/ams-auth.guard';
+import { testConverterConnection } from '../ocr/doc-converter.client';
 
-const VALID_PROVIDERS: AiProvider[] = [
-  'gemini',
-  'anthropic',
-  'openai',
-  'openrouter',
-];
+// Phan quyen dung lai bo quyen AMS (2026-12-10) - truoc day ai dang nhap ams
+// cung xem/sua/xoa duoc API key o day.
+const PERM_VIEW = 'SYSTEM_AI_MODEL_VIEW';
+const PERM_INSERT = 'SYSTEM_AI_MODEL_INSERT';
+const PERM_UPDATE = 'SYSTEM_AI_MODEL_UPDATE';
+const PERM_DELETE = 'SYSTEM_AI_MODEL_DELETE';
 
-interface CreateAiModelDto {
-  label: string;
-  provider: string;
-  modelId: string;
-  apiKey: string;
-  enabled?: boolean;
-}
-
-interface UpdateAiModelDto {
+interface AiModelDto {
   label?: string;
-  provider?: string;
+  baseUrl?: string;
   modelId?: string;
   apiKey?: string;
   enabled?: boolean;
 }
 
-function assertValidProvider(provider: string): asserts provider is AiProvider {
-  if (!VALID_PROVIDERS.includes(provider as AiProvider)) {
+function requireBaseUrl(value: string | undefined): string {
+  const url = normalizeBaseUrl(value ?? '');
+  if (!url) {
     throw new BadRequestException(
-      `provider phải là một trong: ${VALID_PROVIDERS.join(', ')}`,
+      'Base URL không hợp lệ (vd https://ai.vienthongact.vn/api/v1)',
     );
   }
+  return url;
 }
 
 @ApiTags('ai-models')
+@ApiBearerAuth()
 @Controller('ai-models')
 export class AiModelsController {
   constructor(private readonly aiModelsService: AiModelsService) {}
 
-  @Get()
+  @Get('available')
+  @RequireAms()
   @ApiOperation({
-    summary:
-      'Danh sách cấu hình model AI đã khai báo (API key được che, không trả về đầy đủ)',
+    summary: 'Đã có AI nội bộ đang bật cho OCR chưa (mọi người dùng đăng nhập)',
   })
+  async available() {
+    const active = await this.aiModelsService.getActive();
+    return { available: !!active, label: active?.label ?? null };
+  }
+
+  @Get()
+  @RequireAms(PERM_VIEW)
+  @ApiOperation({ summary: 'Danh sách cấu hình AI nội bộ (API key được che)' })
   async list() {
-    const configs = await this.aiModelsService.list();
-    return configs.map(toPublicAiModelConfig);
+    return (await this.aiModelsService.list()).map(toPublicAiModelConfig);
   }
 
   @Post()
-  @ApiOperation({ summary: 'Khai báo 1 cấu hình model AI mới (admin)' })
-  async create(@Body() dto: CreateAiModelDto) {
+  @RequireAms(PERM_INSERT)
+  @ApiOperation({ summary: 'Khai báo 1 cấu hình AI nội bộ' })
+  async create(@Body() dto: AiModelDto) {
     if (!dto.label?.trim())
       throw new BadRequestException('Cần nhập tên hiển thị');
-    if (!dto.modelId?.trim()) throw new BadRequestException('Cần nhập modelId');
+    if (!dto.modelId?.trim()) throw new BadRequestException('Cần nhập model');
     if (!dto.apiKey?.trim()) throw new BadRequestException('Cần nhập API key');
-    assertValidProvider(dto.provider);
 
     const created = await this.aiModelsService.create({
       label: dto.label.trim(),
-      provider: dto.provider,
+      provider: 'local',
+      baseUrl: requireBaseUrl(dto.baseUrl),
       modelId: dto.modelId.trim(),
       apiKey: dto.apiKey.trim(),
       enabled: dto.enabled ?? true,
@@ -78,14 +83,13 @@ export class AiModelsController {
   }
 
   @Put(':id')
-  @ApiOperation({ summary: 'Sửa 1 cấu hình model AI đã khai báo (admin)' })
-  async update(@Param('id') id: string, @Body() dto: UpdateAiModelDto) {
-    if (dto.provider) assertValidProvider(dto.provider);
-
+  @RequireAms(PERM_UPDATE)
+  @ApiOperation({ summary: 'Sửa 1 cấu hình AI nội bộ' })
+  async update(@Param('id') id: string, @Body() dto: AiModelDto) {
     const updated = await this.aiModelsService.update(id, {
       ...(dto.label !== undefined && { label: dto.label.trim() }),
-      ...(dto.provider !== undefined && {
-        provider: dto.provider as AiProvider,
+      ...(dto.baseUrl !== undefined && {
+        baseUrl: requireBaseUrl(dto.baseUrl),
       }),
       ...(dto.modelId !== undefined && { modelId: dto.modelId.trim() }),
       ...(dto.apiKey !== undefined && { apiKey: dto.apiKey.trim() }),
@@ -95,9 +99,19 @@ export class AiModelsController {
   }
 
   @Delete(':id')
-  @ApiOperation({ summary: 'Xoá 1 cấu hình model AI (admin)' })
+  @RequireAms(PERM_DELETE)
+  @ApiOperation({ summary: 'Xoá 1 cấu hình AI nội bộ' })
   async remove(@Param('id') id: string) {
     await this.aiModelsService.remove(id);
     return { success: true };
+  }
+
+  @Post(':id/test')
+  @RequireAms(PERM_UPDATE)
+  @ApiOperation({
+    summary: 'Thử kết nối máy chủ AI nội bộ (địa chỉ + API key + model)',
+  })
+  async test(@Param('id') id: string) {
+    return testConverterConnection(await this.aiModelsService.getById(id));
   }
 }
