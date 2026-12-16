@@ -42,11 +42,22 @@ export class PdfService {
     return { jobId: `pdf:${job.id}` };
   }
 
-  async queueSplit(inputPath: string, ranges: string) {
-    const outputFileName = `${randomUUID()}.pdf`;
+  async queueSplit(
+    inputPath: string,
+    ranges: string,
+    mode: NonNullable<SplitJobData['mode']> = 'merge',
+    baseName?: string,
+  ) {
+    const outputFileName = `${randomUUID()}.${mode === 'each' ? 'zip' : 'pdf'}`;
     const job = await this.queue.add(
       PdfJobName.Split,
-      { inputPath, ranges, outputFileName } satisfies SplitJobData,
+      {
+        inputPath,
+        ranges,
+        mode,
+        baseName,
+        outputFileName,
+      } satisfies SplitJobData,
       JOB_OPTIONS,
     );
     return { jobId: `pdf:${job.id}` };

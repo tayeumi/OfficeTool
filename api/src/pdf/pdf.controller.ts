@@ -164,7 +164,8 @@ export class PdfController {
 
   @Post('split')
   @ApiOperation({
-    summary: 'Tách 1 file PDF theo khoảng trang (vd: "1-3,5,8-10")',
+    summary:
+      'Tách 1 file PDF theo khoảng trang (vd: "1-3,5,8-10") - gộp thành 1 file, hoặc mỗi trang 1 file (.zip)',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -173,6 +174,19 @@ export class PdfController {
       properties: {
         file: { type: 'string', format: 'binary' },
         ranges: { type: 'string', example: '1-3,5,8-10' },
+        mode: {
+          type: 'string',
+          enum: ['merge', 'each'],
+          default: 'merge',
+          description:
+            'merge: các trang đã chọn gộp thành 1 file PDF; each: mỗi trang thành 1 file PDF riêng, tải về dạng .zip',
+        },
+        baseName: {
+          type: 'string',
+          example: 'hop-dong',
+          description:
+            'Tên file gốc (không đuôi) - đặt tên các file trong .zip',
+        },
       },
     },
   })
@@ -180,6 +194,8 @@ export class PdfController {
   async split(
     @UploadedFile() file: { path: string; mimetype: string } | undefined,
     @Body('ranges') ranges: string,
+    @Body('mode') mode: string | undefined,
+    @Body('baseName') baseName: string | undefined,
   ) {
     assertIsPdf(file);
     if (!ranges?.trim()) {
@@ -187,8 +203,19 @@ export class PdfController {
         'Cần chỉ định khoảng trang, vd: "1-3,5,8-10"',
       );
     }
+    const splitMode = mode?.trim() || 'merge';
+    if (splitMode !== 'merge' && splitMode !== 'each') {
+      throw new BadRequestException(
+        'Kiểu tách không hợp lệ, chỉ nhận "merge" hoặc "each"',
+      );
+    }
 
-    const { jobId } = await this.pdfService.queueSplit(file.path, ranges);
+    const { jobId } = await this.pdfService.queueSplit(
+      file.path,
+      ranges,
+      splitMode,
+      baseName,
+    );
     return { jobId };
   }
 

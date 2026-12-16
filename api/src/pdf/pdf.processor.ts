@@ -135,12 +135,52 @@ export class PdfProcessor extends WorkerHost {
     const bytes = await readFile(data.inputPath);
     const srcDoc = await PDFDocument.load(bytes);
     const pageIndices = parsePageRanges(data.ranges, srcDoc.getPageCount());
+    if (data.mode === 'each') {
+      return this.splitEachPage(srcDoc, pageIndices, data);
+    }
 
     const newDoc = await PDFDocument.create();
     const pages = await newDoc.copyPages(srcDoc, pageIndices);
     pages.forEach((page) => newDoc.addPage(page));
 
     return this.saveOutput(newDoc, data.outputFileName);
+  }
+
+  // Moi trang da chon -> 1 file PDF rieng, dong goi vao .zip. Ten file trong
+  // zip: "<ten goc>_trang-007.pdf" (dem so 0 theo tong so trang de sap xep
+  // dung thu tu tren may). Lam tung trang 1 de khong giu ca tram file PDF
+  // trong bo nho cung luc.
+  private async splitEachPage(
+    srcDoc: PDFDocument,
+    pageIndices: number[],
+    data: SplitJobData,
+  ): Promise<JobResult> {
+    const outputPath = this.storage.outputPath(data.outputFileName);
+    const archive = new ZipArchive({ zlib: { level: 6 } });
+    const output = createWriteStream(outputPath);
+    const done = new Promise<void>((resolve, reject) => {
+      output.on('close', resolve);
+      output.on('error', reject);
+      archive.on('error', reject);
+    });
+    archive.pipe(output);
+
+    const baseName = sanitizeBaseName(data.baseName);
+    const digits = String(srcDoc.getPageCount()).length;
+    for (const pageIndex of pageIndices) {
+      const pageDoc = await PDFDocument.create();
+      const [page] = await pageDoc.copyPages(srcDoc, [pageIndex]);
+      pageDoc.addPage(page);
+      const bytes = await pageDoc.save();
+      const pageNo = String(pageIndex + 1).padStart(digits, '0');
+      archive.append(Buffer.from(bytes), {
+        name: `${baseName}_trang-${pageNo}.pdf`,
+      });
+    }
+
+    await archive.finalize();
+    await done;
+    return { outputFileName: data.outputFileName };
   }
 
   private async compress(data: CompressJobData): Promise<JobResult> {
@@ -453,4 +493,19 @@ export class PdfProcessor extends WorkerHost {
     await writeFile(outputPath, outputBytes);
     return { outputFileName };
   }
+}
+
+// Ten goc do nguoi dung gui len -> ten file an toan trong .zip: bo ky tu cam
+// tren Windows/duong dan (/ \ : * ? " < > |, ky tu dieu khien), gioi han do dai.
+function sanitizeBaseName(name?: string): string {
+  const cleaned = (name ?? '')
+    .replace(/\.pdf$/i, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 80)
+    .trim();
+  return cleaned || 'tach';
 }
