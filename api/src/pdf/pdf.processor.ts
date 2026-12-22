@@ -37,6 +37,7 @@ import {
 import { parsePageRanges } from './page-range.util';
 import { protectPdf, unlockPdf } from './qpdf.util';
 import { compressPdfWithGhostscript } from './ghostscript.util';
+import { flattenOrphanWidgets } from './flatten-widgets.util';
 
 /**
  * pdf-lib nhung nguyen pixel cua anh, bo qua co EXIF Orientation - anh chup
@@ -128,6 +129,9 @@ export class PdfProcessor extends WorkerHost {
       }
     }
 
+    // Hinh chu ky so/con dau nam trong o chu ky (widget) - xem
+    // flatten-widgets.util.ts: khong ve vao trang thi Chrome/Edge/Foxit an mat.
+    flattenOrphanWidgets(merged);
     return this.saveOutput(merged, data.outputFileName);
   }
 
@@ -142,6 +146,7 @@ export class PdfProcessor extends WorkerHost {
     const newDoc = await PDFDocument.create();
     const pages = await newDoc.copyPages(srcDoc, pageIndices);
     pages.forEach((page) => newDoc.addPage(page));
+    flattenOrphanWidgets(newDoc);
 
     return this.saveOutput(newDoc, data.outputFileName);
   }
@@ -171,6 +176,7 @@ export class PdfProcessor extends WorkerHost {
       const pageDoc = await PDFDocument.create();
       const [page] = await pageDoc.copyPages(srcDoc, [pageIndex]);
       pageDoc.addPage(page);
+      flattenOrphanWidgets(pageDoc);
       const bytes = await pageDoc.save();
       const pageNo = String(pageIndex + 1).padStart(digits, '0');
       archive.append(Buffer.from(bytes), {
@@ -316,6 +322,7 @@ export class PdfProcessor extends WorkerHost {
     const newDoc = await PDFDocument.create();
     const pages = await newDoc.copyPages(srcDoc, pagesToKeep);
     pages.forEach((page) => newDoc.addPage(page));
+    flattenOrphanWidgets(newDoc);
 
     return this.saveOutput(newDoc, data.outputFileName);
   }
