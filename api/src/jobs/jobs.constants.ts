@@ -36,7 +36,10 @@ export interface SplitJobData {
   ranges: string;
   // "merge" (mac dinh): cac trang da chon gop thanh 1 file PDF.
   // "each": moi trang da chon thanh 1 file PDF rieng, dong goi vao 1 file .zip.
-  mode?: 'merge' | 'each';
+  // "groups": moi cum phan cach bang dau phay trong `ranges` thanh 1 file
+  // (vd "1-3,4-7,8" -> 3 file), dong goi .zip - "chia theo khoang" tuy chinh
+  // va "moi N trang 1 file" (frontend tu dung chuoi cum).
+  mode?: 'merge' | 'each' | 'groups';
   // Ten file goc (khong duoi) - dat ten cac file trong .zip o che do "each".
   baseName?: string;
   outputFileName: string;

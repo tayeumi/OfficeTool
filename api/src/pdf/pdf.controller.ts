@@ -176,10 +176,10 @@ export class PdfController {
         ranges: { type: 'string', example: '1-3,5,8-10' },
         mode: {
           type: 'string',
-          enum: ['merge', 'each'],
+          enum: ['merge', 'each', 'groups'],
           default: 'merge',
           description:
-            'merge: các trang đã chọn gộp thành 1 file PDF; each: mỗi trang thành 1 file PDF riêng, tải về dạng .zip',
+            'merge: các trang đã chọn gộp thành 1 file PDF; each: mỗi trang thành 1 file PDF riêng; groups: mỗi cụm cách nhau bởi dấu phẩy (vd "1-3,4-7,8") thành 1 file. each/groups tải về dạng .zip',
         },
         baseName: {
           type: 'string',
@@ -204,9 +204,13 @@ export class PdfController {
       );
     }
     const splitMode = mode?.trim() || 'merge';
-    if (splitMode !== 'merge' && splitMode !== 'each') {
+    if (
+      splitMode !== 'merge' &&
+      splitMode !== 'each' &&
+      splitMode !== 'groups'
+    ) {
       throw new BadRequestException(
-        'Kiểu tách không hợp lệ, chỉ nhận "merge" hoặc "each"',
+        'Kiểu tách không hợp lệ, chỉ nhận "merge", "each" hoặc "groups"',
       );
     }
 

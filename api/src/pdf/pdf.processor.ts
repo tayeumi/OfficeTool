@@ -138,9 +138,27 @@ export class PdfProcessor extends WorkerHost {
   private async split(data: SplitJobData): Promise<JobResult> {
     const bytes = await readFile(data.inputPath);
     const srcDoc = await PDFDocument.load(bytes);
-    const pageIndices = parsePageRanges(data.ranges, srcDoc.getPageCount());
+    const pageCount = srcDoc.getPageCount();
+    if (data.mode === 'groups') {
+      // Moi cum (phan cach dau phay) = 1 file, giu dung thu tu nguoi dung go;
+      // cac cum duoc phep trung trang nhau.
+      const groups = data.ranges
+        .split(',')
+        .map((token) => token.trim())
+        .filter(Boolean)
+        .map((token) => parsePageRanges(token, pageCount));
+      if (groups.length > 1000) {
+        throw new Error('Tối đa 1000 file mỗi lần tách');
+      }
+      return this.splitToZip(srcDoc, groups, data);
+    }
+    const pageIndices = parsePageRanges(data.ranges, pageCount);
     if (data.mode === 'each') {
-      return this.splitEachPage(srcDoc, pageIndices, data);
+      return this.splitToZip(
+        srcDoc,
+        pageIndices.map((index) => [index]),
+        data,
+      );
     }
 
     const newDoc = await PDFDocument.create();
@@ -151,13 +169,14 @@ export class PdfProcessor extends WorkerHost {
     return this.saveOutput(newDoc, data.outputFileName);
   }
 
-  // Moi trang da chon -> 1 file PDF rieng, dong goi vao .zip. Ten file trong
-  // zip: "<ten goc>_trang-007.pdf" (dem so 0 theo tong so trang de sap xep
-  // dung thu tu tren may). Lam tung trang 1 de khong giu ca tram file PDF
-  // trong bo nho cung luc.
-  private async splitEachPage(
+  // Moi nhom trang -> 1 file PDF, dong goi vao .zip (che do "each": moi
+  // nhom 1 trang; "groups": nhom do nguoi dung chia). Ten file trong zip:
+  // "<ten goc>_trang-007.pdf" / "<ten goc>_trang-001-003.pdf" (dem so 0 theo
+  // tong so trang de sap xep dung thu tu tren may). Lam tung file 1 de khong
+  // giu ca tram file PDF trong bo nho cung luc.
+  private async splitToZip(
     srcDoc: PDFDocument,
-    pageIndices: number[],
+    groups: number[][],
     data: SplitJobData,
   ): Promise<JobResult> {
     const outputPath = this.storage.outputPath(data.outputFileName);
@@ -172,16 +191,26 @@ export class PdfProcessor extends WorkerHost {
 
     const baseName = sanitizeBaseName(data.baseName);
     const digits = String(srcDoc.getPageCount()).length;
-    for (const pageIndex of pageIndices) {
-      const pageDoc = await PDFDocument.create();
-      const [page] = await pageDoc.copyPages(srcDoc, [pageIndex]);
-      pageDoc.addPage(page);
-      flattenOrphanWidgets(pageDoc);
-      const bytes = await pageDoc.save();
-      const pageNo = String(pageIndex + 1).padStart(digits, '0');
-      archive.append(Buffer.from(bytes), {
-        name: `${baseName}_trang-${pageNo}.pdf`,
-      });
+    const pad = (index: number) => String(index + 1).padStart(digits, '0');
+    const usedNames = new Set<string>();
+    for (const group of groups) {
+      const partDoc = await PDFDocument.create();
+      const pages = await partDoc.copyPages(srcDoc, group);
+      pages.forEach((page) => partDoc.addPage(page));
+      flattenOrphanWidgets(partDoc);
+      const bytes = await partDoc.save();
+      // "trang-007" (1 trang), "trang-001-003" (lien tiep), "trang-001-009"
+      // (khong lien tiep: trang dau - trang cuoi). Trung ten -> them "(2)".
+      const first = group[0];
+      const last = group[group.length - 1];
+      const label =
+        group.length === 1 ? pad(first) : `${pad(first)}-${pad(last)}`;
+      let name = `${baseName}_trang-${label}.pdf`;
+      for (let n = 2; usedNames.has(name); n += 1) {
+        name = `${baseName}_trang-${label} (${n}).pdf`;
+      }
+      usedNames.add(name);
+      archive.append(Buffer.from(bytes), { name });
     }
 
     await archive.finalize();

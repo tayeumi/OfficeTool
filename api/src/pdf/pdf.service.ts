@@ -48,7 +48,7 @@ export class PdfService {
     mode: NonNullable<SplitJobData['mode']> = 'merge',
     baseName?: string,
   ) {
-    const outputFileName = `${randomUUID()}.${mode === 'each' ? 'zip' : 'pdf'}`;
+    const outputFileName = `${randomUUID()}.${mode === 'merge' ? 'pdf' : 'zip'}`;
     const job = await this.queue.add(
       PdfJobName.Split,
       {
